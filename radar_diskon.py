@@ -126,6 +126,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_OWNER_ID = os.getenv("TELEGRAM_OWNER_ID", "")   # chat pribadimu, tujuan video harian
 
 WIB = timezone(timedelta(hours=7))
+JAM_SLOT_SORE = 17   # pemicu hosting (docs/bot/picu.php) mulai jalan jam 17.00 WIB
 HARI_INI = datetime.now(WIB).strftime("%Y-%m-%d")
 
 session = requests.Session()
@@ -270,6 +271,11 @@ def ambil_harga_idr(appids):
             data = isi.get("data") if isi.get("success") else None
             harga = data.get("price_overview") if isinstance(data, dict) else None
             if harga and harga.get("currency") == "IDR":
+                # Angka discount_percent dari Steam kadang tidak cocok dengan harganya
+                # (mis. -100% untuk Rp 20.600 dari Rp 206.000). Hitung sendiri dari harga.
+                awal, akhir = harga.get("initial") or 0, harga.get("final") or 0
+                if awal > 0:
+                    harga["discount_percent"] = max(0, min(100, round((awal - akhir) * 100 / awal)))
                 hasil[appid] = harga
         time.sleep(2)  # sopan ke server Steam
     return hasil
@@ -769,17 +775,22 @@ def kirim_peringatan():
 
 
 def sudah_jalan_barusan():
-    """Jadwal otomatis GitHub sering terlambat berjam-jam. Kalau run terjadwal datang padahal bot
-    sudah jalan (dipicu hosting) kurang dari 20 jam lalu, run terjadwal itu dilewati.
+    """Jadwal otomatis GitHub sering terlambat berjam-jam. Run terjadwal adalah cadangan untuk
+    slot sore (mulai 17.00 WIB). Kalau sejak slot sore terakhir bot sudah jalan (dipicu hosting),
+    run terjadwal itu dilewati, seberapa pun telatnya.
     Run manual / dari pemicu hosting selalu dijalankan."""
     if os.getenv("GITHUB_EVENT_NAME") != "schedule":
         return False
     terakhir = baca_json(STATE_FILE).get("run-terakhir")
     try:
-        selisih = datetime.now(timezone.utc) - datetime.fromisoformat(terakhir)
+        terakhir = datetime.fromisoformat(terakhir)
     except Exception:
         return False
-    return selisih < timedelta(hours=20)
+    sekarang = datetime.now(WIB)
+    awal_slot = sekarang.replace(hour=JAM_SLOT_SORE, minute=0, second=0, microsecond=0)
+    if sekarang < awal_slot:
+        awal_slot -= timedelta(days=1)
+    return terakhir >= awal_slot
 
 
 def catat_run_selesai():
@@ -790,7 +801,7 @@ def catat_run_selesai():
 
 def main():
     if sudah_jalan_barusan():
-        print("Run terjadwal dilewati: bot sudah dijalankan pemicu hosting kurang dari 20 jam lalu.")
+        print("Run terjadwal dilewati: bot sudah jalan sejak slot sore terakhir (17.00 WIB).")
         return
     try:
         _main()
