@@ -505,6 +505,11 @@ h3 { font-size: 1.15rem; }
 .struk .normal { color: var(--redup); }
 .struk tfoot td { border-bottom: 0; border-top: 2px solid var(--garis-terang); padding-top: 1rem; font-weight: 800; }
 .struk tfoot td.angka { color: var(--hijau); }
+.struk.lebar { max-width: 52rem; }
+.struk.lebar td.angka strong, .struk.lebar td.angka span { white-space: nowrap; }
+.struk td a { color: var(--putih); font-weight: 700; text-decoration: none; }
+.struk td a:hover { color: var(--kuning); }
+.struk td small { color: var(--redup); font-size: .8rem; font-weight: 500; }
 
 /* ---------- Daftar semua game ---------- */
 .cari { display: block; margin: 0 0 1.5rem; max-width: 34rem; }

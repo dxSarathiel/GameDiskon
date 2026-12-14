@@ -697,7 +697,7 @@ def _main():
         except Exception as err:
             catat_masalah(f"Halaman game gratis Epic gagal dibuat: {err}")
         try:
-            halaman_lain += buat_halaman_steam_sale(EVENT_SALE, steam_layak)
+            halaman_lain += buat_halaman_steam_sale(EVENT_SALE, steam_layak, riwayat=riwayat)
         except Exception as err:
             catat_masalah(f"Halaman jadwal Steam Sale gagal dibuat: {err}")
     if CHEAPSHARK_GAGAL and not steam_layak:

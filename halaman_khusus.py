@@ -15,11 +15,14 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 
 from gaya import USERNAME_BOT_ALARM, gambar_epic
-from halaman import BULAN, HARI, SKRIP_BERANDA, WIB, _barang_steam, _kartu_epic, url_situs
-from halaman_game import _kerangka, _tulis_jika_berubah
+from halaman import BULAN, HARI, SKRIP_BERANDA, WIB, _barang_steam, _kartu_epic, _rupiah, url_situs
+from halaman_game import (BATAS_TIDAK_DIPANTAU, _harga_saat_event, _hari_sejak, _kerangka,
+                          _tulis_jika_berubah, jalur_game, ringkas)
 
 FILE_EPIC = os.path.join("docs", "data", "epic-mendatang.json")   # ditulis info_game.py
 MAKS_DISKON_SALE = 8        # jumlah diskon Steam yang ditampilkan di halaman jadwal sale
+MAKS_PATOKAN = 15           # jumlah game di tabel "harga saat sale sebelumnya"
+MIN_DIPANTAU_EVENT = 50     # ringkasan per event hanya ditulis kalau cukup banyak game yang dipantau saat itu
 
 # Steam Sale biasanya mulai dan selesai pukul 10.00 waktu Pasifik (Seattle).
 try:
@@ -209,8 +212,97 @@ SKRIP_HITUNG_SALE = """<script>
 </script>"""
 
 
-def buat_halaman_steam_sale(event_sale, steam_layak=None, folder="docs"):
-    """event_sale: daftar EVENT_SALE dari radar_diskon.py. Kembalikan entri sitemap [(url, lastmod)]."""
+def _nama_pendek_event(nama):
+    """'Steam Autumn Sale 2026' -> 'Autumn Sale'"""
+    return nama.replace("Steam ", "").rsplit(" 20", 1)[0]
+
+
+def _patokan_sale(riwayat, daftar, utama, hari_ini):
+    """Isi khas halaman jadwal: berapa harga game saat Steam Sale sebelumnya, dari catatan harian bot.
+    Data ini tidak ada di beranda maupun di situs lain, jadi inilah yang membuat halaman ini layak dibaca.
+    Kembalikan (html bagian, ringkasan per event untuk pertanyaan umum)."""
+    selesai = [e for e in daftar if e["status"] == "Sudah selesai"]
+    if not riwayat or not selesai:
+        return "", []
+    semua = [r for r in (ringkas(a, g) for a, g in riwayat.items()) if r]
+    ringkasan, per_game = [], {}
+    for ev in selesai:
+        # Ringkasan "sekian dari sekian game ikut diskon" hanya menghitung game yang sudah dipantau
+        # seminggu sebelum event. Game yang baru masuk pantauan karena sedang diskon akan membuat
+        # angkanya terlalu tinggi (hampir semua "ikut diskon").
+        batas_pantau = (datetime.strptime(ev["mulai"], "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+        dipantau = ikut = total_diskon = 0
+        for r in semua:
+            hasil = _harga_saat_event(r, ev)
+            if hasil is None:
+                continue
+            harga, dsk = hasil
+            if harga is not None:
+                per_game.setdefault(r["appid"], (r, []))[1].append((ev, harga, dsk))
+            if r["mulai"] > batas_pantau:
+                continue
+            dipantau += 1
+            if harga is not None:
+                ikut += 1
+                total_diskon += dsk
+        if dipantau >= MIN_DIPANTAU_EVENT and ikut:
+            ringkasan.append((ev, dipantau, ikut, round(total_diskon / ikut)))
+    if not per_game:
+        return "", ringkasan
+
+    baris = []
+    for r, catatan in per_game.values():
+        if _hari_sejak(r["cek"], hari_ini) > BATAS_TIDAK_DIPANTAU:
+            continue                      # harga hari ini sudah tidak dicek, jangan dibandingkan
+        ev, harga, dsk = min(catatan, key=lambda c: c[1])
+        normal = r["normal"] or max(e[1] for e in r["riwayat"])
+        baris.append((normal - harga, r, ev, harga, dsk))
+    baris.sort(key=lambda b: (-b[0], b[1]["nama"].casefold()))
+    baris = baris[:MAKS_PATOKAN]
+    if not baris:
+        return "", ringkasan
+
+    sel = []
+    for _, r, ev, harga, dsk in baris:
+        kini = _rupiah(r["harga_kini"])
+        if r["diskon_kini"]:
+            kini = f'<span class="turun">{kini}</span><br><small>diskon {r["diskon_kini"]}%</small>'
+        else:
+            kini = f'<span class="normal">{kini}</span>'
+        sel.append(f'<tr><td><a href="/{jalur_game(r["appid"], r["slug"])}">{escape(r["nama"])}</a></td>'
+                   f'<td class="angka"><strong>{_rupiah(harga)}</strong><br><small>-{dsk}%, '
+                   f'{escape(_nama_pendek_event(ev["nama"]))}</small></td>'
+                   f'<td class="angka">{kini}</td></tr>')
+
+    kalimat_event = " ".join(
+        f"Saat {ev['nama']}, {ikut} dari {dipantau} game yang kami pantau ikut diskon, "
+        f"dengan potongan rata-rata {rata}%." for ev, dipantau, ikut, rata in ringkasan)
+    if utama and utama["status"] == "Berlangsung":
+        judul = f"Bandingkan dengan sale sebelumnya"
+        pengantar = (f"{utama['nama']} sedang berlangsung. Cocokkan harga hari ini dengan harga termurah game yang "
+                     f"sama saat sale sebelumnya: kalau hari ini sama atau lebih murah, itu kesempatan yang bagus.")
+    else:
+        nama_utama = utama["nama"] if utama else "Steam Sale berikutnya"
+        judul = f"Patokan harga menjelang {_nama_pendek_event(nama_utama)}"
+        pengantar = (f"Steam tidak mengumumkan harga sale lebih dulu. Patokan paling masuk akal adalah harga game "
+                     f"yang sama saat sale sebelumnya. Kalau saat {nama_utama} harganya sama atau lebih murah "
+                     f"dari kolom tengah, itu kesempatan yang bagus.")
+    html = f"""
+    <section class="bagian struk lebar" aria-labelledby="h-patokan">
+      <h2 id="h-patokan">{escape(judul)}</h2>
+      <p class="catatan">{escape(pengantar)} {escape(kalimat_event)} Ini catatan harga dari pengecekan harian kami, bukan janji: setiap developer bebas menentukan potongannya sendiri.</p>
+      <table>
+        <thead><tr><th scope="col">Game</th><th scope="col" class="angka">Saat sale sebelumnya</th><th scope="col" class="angka">Hari ini</th></tr></thead>
+        <tbody>{"".join(sel)}</tbody>
+      </table>
+      <p class="catatan" style="margin:1.25rem 0 0">Diurutkan dari selisih terbesar terhadap harga normal. Game lain ada di <a href="/game/">daftar game yang dipantau</a>.</p>
+    </section>"""
+    return html, ringkasan
+
+
+def buat_halaman_steam_sale(event_sale, steam_layak=None, folder="docs", riwayat=None):
+    """event_sale: daftar EVENT_SALE dari radar_diskon.py. riwayat: isi harga_idr.json (opsional),
+    untuk tabel harga saat sale sebelumnya. Kembalikan entri sitemap [(url, lastmod)]."""
     situs = url_situs()
     if not situs or not event_sale:
         return []
@@ -275,6 +367,9 @@ def buat_halaman_steam_sale(event_sale, steam_layak=None, folder="docs"):
       </table>
     </section>""")
 
+    patokan, ringkasan_event = _patokan_sale(riwayat, daftar, utama, sekarang.date())
+    isi.append(patokan)
+
     if steam_layak:
         teratas = sorted(steam_layak, key=lambda g: (-g["diskon"], g["harga_akhir"]))[:MAKS_DISKON_SALE]
         judul_rak = (f"Diskon terbaik {utama['nama']} hari ini" if utama and utama["status"] == "Berlangsung"
@@ -302,6 +397,13 @@ def buat_halaman_steam_sale(event_sale, steam_layak=None, folder="docs"):
 
     if utama:
         t = utama["dt_mulai"].astimezone(WIB)
+        fakta_ikut = ""
+        if ringkasan_event:
+            ev, dipantau, ikut, rata = ringkasan_event[-1]
+            fakta_ikut = (f" Contohnya saat {ev['nama']}: dari {dipantau} game yang kami pantau, "
+                          f"{ikut} ikut diskon, jadi sekitar {round(100 * (dipantau - ikut) / dipantau)}% tetap di harga normal.")
+            if "Fest" in ev["nama"]:
+                fakta_ikut += " Itu festival bertema, jadi pesertanya lebih sedikit dibanding sale musiman besar."
         jawaban = (f"{utama['nama']} dimulai {_wib(utama['dt_mulai'])}. Steam memulai sale pukul 10.00 waktu Pasifik, "
                    f"yang sama dengan pukul {t:%H.%M} WIB.")
         isi.append(f"""
@@ -314,7 +416,11 @@ def buat_halaman_steam_sale(event_sale, steam_layak=None, folder="docs"):
         </details>
         <details>
           <summary>Apakah semua game pasti diskon saat Steam Sale?</summary>
-          <p>Tidak. Setiap developer memilih sendiri apakah gamenya ikut sale dan berapa potongannya. Karena itu harga di sini dicek langsung ke Steam region Indonesia setiap hari.</p>
+          <p>Tidak. Setiap developer memilih sendiri apakah gamenya ikut sale dan berapa potongannya.{escape(fakta_ikut)} Karena itu harga di sini dicek langsung ke Steam region Indonesia setiap hari.</p>
+        </details>
+        <details>
+          <summary>Bagaimana memperkirakan harga game saat {escape(utama['nama'])}?</summary>
+          <p>Lihat harga game itu saat Steam Sale sebelumnya. Game yang pernah ikut sale besar biasanya kembali ke potongan yang sama atau mirip. Riwayat lengkap tiap game ada di halaman masing-masing, lewat <a href="/game/">daftar game yang dipantau</a>.</p>
         </details>
       </div>
     </section>""")
