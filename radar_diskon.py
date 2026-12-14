@@ -507,6 +507,7 @@ def kirim_video_harian(state, epic_semua, steam_layak):
     if not BUAT_VIDEO:
         return
     kunci_hari = f"video-terkirim:{HARI_INI}"
+    kunci_bisu = f"video-bisu:{HARI_INI}"     # video tanpa suara yang sudah dikirim hari ini
     if kunci_hari in state:
         print("Video hari ini sudah dikirim, dilewati.")
         return
@@ -543,6 +544,15 @@ def kirim_video_harian(state, epic_semua, steam_layak):
             "<b>Keterangan + tagar (TikTok / YouTube)</b>\n<pre>" + escape(hasil["keterangan"] + "\n\n" + hasil["tagar"]) + "</pre>")
     _telegram("sendMessage", {"chat_id": TELEGRAM_OWNER_ID, "text": teks, "parse_mode": "HTML"})
     sekarang = datetime.now(timezone.utc).isoformat()
+    if not hasil.get("dengan_suara", True) and kunci_bisu not in state:
+        # Semua suara TTS gagal (kuota habis, layanan menolak). Video bisu tetap dikirim supaya ada
+        # cadangan, tapi jatah video hari ini belum dianggap terpakai: run berikutnya di hari yang sama
+        # mencoba lagi dengan suara. Paling banyak satu video bisu per hari.
+        state[kunci_bisu] = sekarang
+        _telegram("sendMessage", {"chat_id": TELEGRAM_OWNER_ID,
+                                  "text": "ℹ️ Video di atas tanpa suara. Kalau bot jalan lagi hari ini, video dibuat ulang dengan suara."})
+        simpan_state(state)
+        return
     state[kunci_hari] = sekarang
     for g in pilihan:
         state[f"video:{g['kunci']}"] = sekarang
