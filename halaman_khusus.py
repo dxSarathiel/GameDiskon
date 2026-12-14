@@ -105,6 +105,79 @@ def _kartu_mendatang(g):
       </li>"""
 
 
+# ---------- Arsip game gratis Epic ----------
+def _misteri(judul):
+    return judul.lower().startswith("mystery game")
+
+
+def _perbarui_arsip_epic(epic_semua, folder="docs"):
+    """Gabungkan game gratis yang berlaku hari ini dan catatan pengumuman (epic-mendatang.json) ke arsip.
+    Arsip ini terus bertambah setiap minggu; itulah yang membuat halaman ini makin bernilai."""
+    path = os.path.join(folder, "data", "epic-arsip.json")
+    try:
+        arsip = json.load(open(path, encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        arsip = {}
+    sumber = []
+    try:
+        for daftar in json.load(open(os.path.join(folder, "data", "epic-mendatang.json"), encoding="utf-8")).values():
+            sumber += [{"judul": g.get("judul"), "mulai": g.get("mulai"), "url": g.get("url")} for g in daftar]
+    except (FileNotFoundError, ValueError):
+        pass
+    sumber += [{"judul": g.get("judul"), "mulai": g.get("mulai_iso"), "url": g.get("url")} for g in epic_semua or []]
+    for g in sumber:
+        if not (g["judul"] and g["mulai"]):
+            continue
+        daftar = arsip.setdefault(g["mulai"][:10], [])
+        lama = next((x for x in daftar if x["judul"] == g["judul"]), None)
+        if lama is None:
+            daftar.append({"judul": g["judul"], "mulai": g["mulai"], "url": g["url"] or ""})
+        elif g["url"] and not lama.get("url"):
+            lama["url"] = g["url"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _tulis_jika_berubah(path, json.dumps(dict(sorted(arsip.items())), ensure_ascii=False, indent=1) + "\n")
+    return arsip
+
+
+def _bagian_arsip_epic(arsip, info_semua, sekarang):
+    """Tabel semua game gratis Epic yang sudah lewat atau sedang berlaku, terbaru di atas."""
+    tulisan = {t.get("slug") for t in info_semua or []}
+    minggu = []
+    for tgl, daftar in sorted(arsip.items(), reverse=True):
+        try:
+            mulai = _iso_ke_dt(daftar[0]["mulai"])
+        except (KeyError, ValueError, IndexError):
+            continue
+        if mulai > sekarang:
+            continue                                     # belum mulai: sudah ada di bagian "minggu depan"
+        nyata = [g for g in daftar if not _misteri(g["judul"])]
+        minggu.append((tgl, mulai, nyata))
+    if not minggu:
+        return ""
+    jumlah = sum(len(n) for _, _, n in minggu)
+    baris = []
+    for tgl, mulai, nyata in minggu:
+        t = mulai.astimezone(WIB)
+        if nyata:
+            game = "<br>".join(f'<a href="{escape(g["url"])}" rel="noopener">{escape(g["judul"])}</a>'
+                               if g.get("url") else escape(g["judul"]) for g in nyata)
+        else:
+            game = "Game misteri (judulnya tidak sempat tercatat)"
+        if f"epic-gratis-{tgl}" in tulisan:
+            game += f'<br><small><a href="/info-game/epic-gratis-{tgl}/">Baca pengumumannya</a></small>'
+        baris.append(f"<tr><td>{t.day} {BULAN[t.month - 1][:3]} {t.year}</td><td>{game}</td></tr>")
+    awal = minggu[-1][1].astimezone(WIB)
+    return f"""
+    <section class="bagian struk lebar" aria-labelledby="h-arsip">
+      <h2 id="h-arsip">Arsip game gratis Epic</h2>
+      <p class="catatan">Sejak {awal.day} {BULAN[awal.month - 1]} {awal.year}, kami sudah mencatat {jumlah} game gratis dari Epic Games Store. Tanggal di kiri adalah hari game mulai bisa diklaim (WIB). Game yang sudah lewat tidak bisa diklaim gratis lagi, tapi daftar ini berguna untuk mengecek apakah game incaranmu pernah digratiskan.</p>
+      <table>
+        <thead><tr><th scope="col">Mulai gratis</th><th scope="col">Game</th></tr></thead>
+        <tbody>{"".join(baris)}</tbody>
+      </table>
+    </section>"""
+
+
 def buat_halaman_epic(epic_semua, info_semua=None, folder="docs"):
     """Kembalikan entri sitemap [(url, lastmod)].
     Kalau data Epic hari ini kosong (misalnya gagal diambil), halaman kemarin dibiarkan."""
@@ -165,15 +238,7 @@ def buat_halaman_epic(epic_semua, info_semua=None, folder="docs"):
       </div>
     </section>""")
 
-    arsip = [t for t in (info_semua or []) if t.get("jenis") == "Game gratis"]
-    if arsip:
-        item = "".join(f'<li><h2><a href="/info-game/{escape(t["slug"])}/">{escape(t["judul"])}</a></h2>'
-                       f'<p>{escape(t["deskripsi"])}</p></li>' for t in arsip[:8])
-        isi.append(f"""
-    <section class="bagian" aria-labelledby="h-arsip">
-      <h2 id="h-arsip">Pengumuman game gratis Epic</h2>
-      <ul class="daftar-artikel">{item}</ul>
-    </section>""")
+    isi.append(_bagian_arsip_epic(_perbarui_arsip_epic(epic_semua, folder), info_semua, sekarang))
 
     judul = "Game Gratis Epic Minggu Ini & Minggu Depan (Jadwal WIB)"
     deskripsi = f"Game gratis Epic Games Store minggu ini: {_gabung(nama_kini)}."

@@ -395,6 +395,7 @@ def ambil_gratis_epic():
             "judul": e["title"],
             "berakhir": berakhir.strftime("%d/%m %H:%M WIB"),
             "berakhir_iso": berakhir.isoformat(),
+            "mulai_iso": tawaran["startDate"],     # untuk arsip game gratis di halaman /game-gratis-epic/
             "url": f"https://store.epicgames.com/p/{slug}" if slug else "https://store.epicgames.com/free-games",
             "gambar": gambar.get("OfferImageWide") or gambar.get("Thumbnail") or next(iter(gambar.values()), ""),
         })
