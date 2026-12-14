@@ -51,6 +51,15 @@ def jalur_game(appid, slug):
     return f"game/{appid}-{slug}/" if slug else f"game/{appid}/"
 
 
+def jalur_genre(genre):
+    """'Aksi' -> 'game/genre/aksi/'"""
+    return f"game/genre/{buat_slug(genre)}/"
+
+
+# Genre yang punya halaman sendiri (diisi buat_halaman_game sebelum halaman game dibuat)
+_GENRE_BERHALAMAN = set()
+
+
 # ---------- Bantuan tanggal ----------
 def _tgl(iso):
     d = datetime.strptime(iso, "%Y-%m-%d")
@@ -67,10 +76,15 @@ def ringkas(appid, g):
     riwayat = sorted(g.get("riwayat") or [], key=lambda e: e[0])
     if not riwayat:
         return None
+    normal = g.get("normal")
+    if normal:
+        # Steam kadang mengirim discount_percent 100 padahal harganya tidak gratis (mis. -100% untuk
+        # Rp 20.600 dari Rp 206.000). Catatan lama yang begitu dihitung ulang dari harganya.
+        riwayat = [[t, h, round((normal - h) * 100 / normal) if d >= 100 and 0 < h < normal else d]
+                   for t, h, d in riwayat]
     tgl_kini, harga_kini, diskon_kini = riwayat[-1]
     harga_terendah = min(e[1] for e in riwayat)
     entri_terendah = next(e for e in riwayat if e[1] == harga_terendah)
-    normal = g.get("normal")
     if not normal:
         # Harga tanpa diskon yang pernah tercatat, kalau ada
         tanpa_diskon = [e[1] for e in riwayat if e[2] == 0]
@@ -183,11 +197,14 @@ def _bagian_tentang(r):
     cuplikan = _kutipan_pendek(info.get("deskripsi"))
     kutipan = (f'\n      <p>Cuplikan deskripsi resmi di Steam:</p>\n      <blockquote lang="en"><p>{escape(cuplikan)}</p></blockquote>'
                if cuplikan else "")
-    fakta = [(k, v) for k, v in (("Genre", ", ".join(info.get("genre") or [])),
-                                 ("Developer", ", ".join(info.get("developer") or [])),
-                                 ("Publisher", ", ".join(info.get("publisher") or [])),
-                                 ("Tanggal rilis", info.get("rilis") or "")) if v]
-    dl = "".join(f"<div><dt>{escape(k)}</dt><dd>{escape(v)}</dd></div>" for k, v in fakta)
+    genre_html = ", ".join(
+        f'<a href="/{jalur_genre(g)}">{escape(g)}</a>' if g in _GENRE_BERHALAMAN else escape(g)
+        for g in info.get("genre") or [])
+    fakta = [(k, v) for k, v in (("Genre", genre_html),
+                                 ("Developer", escape(", ".join(info.get("developer") or []))),
+                                 ("Publisher", escape(", ".join(info.get("publisher") or []))),
+                                 ("Tanggal rilis", escape(info.get("rilis") or ""))) if v]
+    dl = "".join(f"<div><dt>{escape(k)}</dt><dd>{v}</dd></div>" for k, v in fakta)
     return f"""
     <section class="bagian" aria-labelledby="h-tentang">
       <h2 id="h-tentang">Tentang {escape(nama)}</h2>
@@ -502,34 +519,177 @@ SKRIP_CARI = """<script>
     });
     info.textContent = q ? n + ' game ditemukan.' : '';
   });
+  var q0 = new URLSearchParams(location.search).get('q');
+  if (q0) { input.value = q0; input.dispatchEvent(new Event('input')); }
 })();
 </script>"""
 
 
-def _html_daftar(semua, situs):
-    url = f"{situs}game/"
+def _li_game(r, harga=None, diskon=None):
+    """Satu baris daftar: nama game (tautan) dan harga di kanan."""
+    harga = r["harga_kini"] if harga is None else harga
+    diskon = r["diskon_kini"] if diskon is None else diskon
+    teks = _rupiah(harga)
+    if diskon:
+        teks = f'<b>-{diskon}%</b>{teks}'
+    return (f'<li><a href="/{jalur_game(r["appid"], r["slug"])}">{escape(r["nama"])}</a>'
+            f'<span class="harga">{teks}</span></li>')
+
+
+def _bagian_daftar(id_, judul, baris, catatan=""):
+    if not baris:
+        return ""
+    cat = f'\n      <p class="catatan">{catatan}</p>' if catatan else ""
+    return f"""
+    <section class="bagian" aria-labelledby="{id_}">
+      <h2 id="{id_}">{escape(judul)}</h2>{cat}
+      <ul class="daftar">{"".join(baris)}</ul>
+    </section>"""
+
+
+def _hemat(r, harga):
+    """Selisih harga normal dengan harga tertentu, dalam sen."""
+    return max(0, (r["normal"] or harga) - harga)
+
+
+def _di_terendah(aktif):
+    """Game yang sedang diskon DAN harganya sama dengan harga terendah yang pernah tercatat.
+    Urut dari penghematan Rupiah terbesar, supaya game besar (yang paling dicari) muncul lebih dulu."""
+    hasil = [r for r in aktif if r["harga_kini"] <= r["harga_terendah"]]
+    return sorted(hasil, key=lambda r: (-_hemat(r, r["harga_kini"]), r["nama"].casefold()))
+
+
+def _rekor_diskon(daftar):
+    """Penghematan terbesar yang pernah tercatat (harga normal dikurangi harga termurah)."""
+    hasil = [r for r in daftar if r["diskon_terendah"] > 0 and r["normal"]]
+    return sorted(hasil, key=lambda r: (-_hemat(r, r["harga_terendah"]), r["nama"].casefold()))
+
+
+def _median(angka):
+    angka = sorted(angka)
+    if not angka:
+        return 0
+    t = len(angka) // 2
+    return angka[t] if len(angka) % 2 else (angka[t - 1] + angka[t]) // 2
+
+
+FORM_CARI = """
+    <form action="/game/semua/" method="get" role="search">
+      <label class="cari">
+        <span class="catatan">Cari nama game</span>
+        <input type="search" name="q" placeholder="Misalnya: Hades" autocomplete="off">
+      </label>
+    </form>"""
+
+
+def _html_semua(semua, situs):
+    """Daftar A sampai Z semua game, untuk dicari. Tidak diindeks (noindex, follow): isinya hanya
+    deretan nama dan harga, jadi yang dinilai Google adalah halaman /game/ dan halaman genre.
+    Tautannya tetap diikuti, supaya semua halaman game tetap bisa ditemukan."""
+    url = f"{situs}game/semua/"
     urut = sorted(semua, key=lambda r: r["nama"].casefold())
-    item = []
-    for r in urut:
-        harga = _rupiah(r["harga_kini"])
-        if r["diskon_kini"]:
-            harga = f'<b>-{r["diskon_kini"]}%</b>{harga}'
-        item.append(f'<li><a href="/{jalur_game(r["appid"], r["slug"])}">{escape(r["nama"])}</a>'
-                    f'<span class="harga">{harga}</span></li>')
-    judul = "Daftar Game yang Dipantau Harganya di Steam Indonesia"
-    deskripsi = (f"{len(urut)} game Steam yang harganya dicek setiap hari dalam Rupiah. "
-                 f"Buka halaman tiap game untuk melihat harga terendah dan riwayat diskonnya.")
-    isi = f"""{_jejak(situs)}
-    <h1 class="judul-halaman">Semua game yang dipantau</h1>
-    <p class="catatan">{len(urut)} game, diurutkan menurut nama. Harganya harga terakhir yang tercatat di Steam region Indonesia. Buka salah satu untuk melihat riwayat harganya.</p>
+    judul = "Semua Game yang Dipantau, A sampai Z"
+    deskripsi = f"Daftar {len(urut)} game Steam yang harganya dicek setiap hari dalam Rupiah, urut abjad."
+    isi = f"""{_jejak(situs, "A sampai Z")}
+    <h1 class="judul-halaman">Semua game, A sampai Z</h1>
+    <p class="catatan">{len(urut)} game, diurutkan menurut nama. Harganya harga terakhir yang tercatat di Steam region Indonesia. Mau memilih per genre? Kembali ke <a href="/game/">halaman game</a>.</p>
     <label class="cari" hidden>
       <span class="catatan">Cari nama game</span>
       <input type="search" placeholder="Misalnya: Hades" autocomplete="off">
     </label>
     <p class="hasil-saring" aria-live="polite"></p>
-    <ul class="daftar">{"".join(item)}</ul>"""
-    return url, _kerangka(judul, deskripsi, url, isi, aktif="game", script=SKRIP_CARI,
-                          jsonld={"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Beranda", "item": situs}, {"@type": "ListItem", "position": 2, "name": "Semua game", "item": url}]})
+    <ul class="daftar">{"".join(_li_game(r) for r in urut)}</ul>"""
+    return url, _kerangka(judul, deskripsi, url, isi, noindex=True, aktif="game", script=SKRIP_CARI,
+                          jsonld=_jsonld_jejak(situs, "A sampai Z", url))
+
+
+def _html_hub(semua, aktif, per_genre, situs):
+    """/game/: pintu masuk ke semua halaman game. Berisi ringkasan data pantauan, pilihan genre,
+    dan sorotan yang berubah setiap hari, bukan sekadar deretan 1.000+ tautan."""
+    url = f"{situs}game/"
+    aktif = {r["appid"] for r in aktif}
+    mulai = min(r["mulai"] for r in semua)
+    terendah = _di_terendah([r for r in semua if r["appid"] in aktif])
+    rekor = _rekor_diskon(semua)
+    jumlah_periode = sum(len(_periode_diskon(r["riwayat"])) for r in semua)
+
+    paragraf = [
+        f"GameDiskon mencatat harga {len(semua)} game Steam di region Indonesia setiap hari sejak {_tgl(mulai)}. "
+        f"Harganya dalam Rupiah langsung dari Steam, bukan konversi dolar. Setiap game punya halaman sendiri "
+        f"berisi harga hari ini, harga terendah yang pernah tercatat, dan riwayat diskonnya.",
+        f"Hari ini {len(aktif)} game sedang diskon"
+        + (f", dan {len(terendah)} di antaranya sedang berada di harga terendah yang pernah kami catat." if terendah else "."),
+    ]
+    if rekor:
+        r = rekor[0]
+        paragraf.append(f"Sejauh ini tercatat {jumlah_periode} periode diskon. Penghematan terbesar: {r['nama']} "
+                        f"pernah turun {r['diskon_terendah']}% dari {_rupiah(r['normal'])} menjadi {_rupiah(r['harga_terendah'])}.")
+    prosa = "".join(f"<p>{escape(p)}</p>" for p in paragraf)
+
+    genre_li = "".join(
+        f'<li><a href="/{jalur_genre(g)}">{escape(g)}</a>'
+        f'<span class="harga">{len(d)} game · {sum(1 for r in d if r["appid"] in aktif)} diskon</span></li>'
+        for g, d in sorted(per_genre.items(), key=lambda x: -len(x[1])))
+
+    isi = f"""{_jejak_sederhana(situs, "Semua game")}
+    <h1 class="judul-halaman">Harga game Steam Indonesia yang kami pantau</h1>
+    <div class="prosa">{prosa}</div>{FORM_CARI}
+    <section class="bagian" aria-labelledby="h-genre">
+      <h2 id="h-genre">Pilih genre</h2>
+      <ul class="daftar">{genre_li}</ul>
+    </section>{_bagian_daftar("h-terendah", "Sedang di harga terendah tercatat", [_li_game(r) for r in terendah[:12]],
+                           "Diskon hari ini yang sama dengan harga termurah sejak game ini kami pantau, urut dari penghematan terbesar.")}{_bagian_daftar("h-rekor", "Penghematan terbesar yang pernah tercatat", [_li_game(r, r["harga_terendah"], r["diskon_terendah"]) for r in rekor[:12]],
+                           "Harga termurah yang pernah tercatat, urut dari selisih terbesar terhadap harga normal. Ini bukan harga hari ini.")}
+    <p class="catatan"><a href="/game/semua/">Lihat semua {len(semua)} game dari A sampai Z</a></p>"""
+    judul = "Harga Game Steam Indonesia: Riwayat Diskon per Game & Genre"
+    deskripsi = (f"{len(semua)} game Steam dicek harganya setiap hari dalam Rupiah. {len(aktif)} sedang diskon hari ini. "
+                 f"Lihat harga terendah dan riwayat diskon per game dan per genre.")
+    jsonld = {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Beranda", "item": situs},
+        {"@type": "ListItem", "position": 2, "name": "Semua game", "item": url}]}
+    return url, _kerangka(judul, deskripsi, url, isi, aktif="game", jsonld=jsonld)
+
+
+def _html_genre(genre, daftar, aktif, per_genre, situs):
+    url = situs + jalur_genre(genre)
+    g_kecil = _huruf_kecil(genre)
+    aktif = {r["appid"] for r in aktif}
+    diskon = sorted((r for r in daftar if r["appid"] in aktif), key=lambda r: (-r["diskon_kini"], r["harga_kini"]))
+    terendah = _di_terendah(diskon)
+    rekor = _rekor_diskon(daftar)
+    murah = sorted((r for r in daftar if r["appid"] in aktif and r["harga_kini"] > 0),
+                   key=lambda r: (r["harga_kini"], r["nama"].casefold()))
+    normal = [r["normal"] for r in daftar if r["normal"]]
+    median = _median(normal)
+
+    paragraf = [f"Ada {len(daftar)} game {g_kecil} yang harganya kami cek setiap hari di Steam region Indonesia. "
+                f"Hari ini {len(diskon)} sedang diskon"
+                + (f", dan {len(terendah)} di antaranya di harga terendah yang pernah tercatat." if terendah else ".")]
+    if median:
+        paragraf.append(f"Separuh game {g_kecil} yang kami pantau berharga normal di bawah {_rupiah(median)}.")
+    if rekor:
+        r = rekor[0]
+        paragraf.append(f"Penghematan terbesar yang pernah tercatat di genre ini: {r['nama']}, "
+                        f"turun {r['diskon_terendah']}% dari {_rupiah(r['normal'])} menjadi {_rupiah(r['harga_terendah'])}.")
+    paragraf.append("Klik nama game untuk melihat riwayat harganya dan apakah sekarang saat yang tepat untuk membeli.")
+    prosa = "".join(f"<p>{escape(p)}</p>" for p in paragraf)
+
+    lain = "".join(f'<li><a href="/{jalur_genre(g)}">{escape(g)}</a><span class="harga">{len(d)} game</span></li>'
+                   for g, d in sorted(per_genre.items(), key=lambda x: -len(x[1])) if g != genre)
+    isi = f"""{_jejak(situs, genre)}
+    <h1 class="judul-halaman">Harga game {escape(g_kecil)} di Steam Indonesia</h1>
+    <div class="prosa">{prosa}</div>{_bagian_daftar("h-diskon", f"Game {g_kecil} yang sedang diskon", [_li_game(r) for r in diskon[:30]],
+                           "Urut dari potongan terbesar. Harga Steam Indonesia dalam Rupiah, dicek hari ini." if diskon else "")}{_bagian_daftar("h-murah", "Paling murah hari ini", [_li_game(r) for r in murah[:12]])}{_bagian_daftar("h-rekor", "Penghematan terbesar yang pernah tercatat", [_li_game(r, r["harga_terendah"], r["diskon_terendah"]) for r in rekor[:15]],
+                           "Harga termurah yang pernah tercatat, urut dari selisih terbesar terhadap harga normal. Ini bukan harga hari ini.")}
+    <section class="bagian" aria-labelledby="h-lain">
+      <h2 id="h-lain">Genre lain</h2>
+      <ul class="daftar">{lain}</ul>
+      <p class="catatan"><a href="/game/semua/">Cari di semua game, A sampai Z</a></p>
+    </section>"""
+    judul = f"Harga Game {genre} di Steam Indonesia: Diskon & Riwayat Harga"
+    deskripsi = (f"{len(daftar)} game {g_kecil} di Steam dicek harganya setiap hari dalam Rupiah. {len(diskon)} sedang "
+                 f"diskon hari ini. Lihat harga terendah dan riwayat diskon tiap game.")
+    return url, _kerangka(judul, deskripsi, url, isi, aktif="game", jsonld=_jsonld_jejak(situs, genre, url))
 
 
 # ---------- Titik masuk ----------
@@ -586,6 +746,13 @@ def buat_halaman_game(riwayat, folder="docs", link_telegram="", event_sale=None)
         for genre in r["info"].get("genre") or []:
             harga_genre.setdefault(genre, []).append(r["harga_kini"])
     konteks = {"event_sale": event_sale, "harga_genre": harga_genre}
+    per_genre = {}
+    for r in semua:
+        for genre in r["info"].get("genre") or []:
+            per_genre.setdefault(genre, []).append(r)
+    per_genre = {g: d for g, d in per_genre.items() if len(d) >= MIN_GAME_PER_GENRE}
+    _GENRE_BERHALAMAN.clear()
+    _GENRE_BERHALAMAN.update(per_genre)
     for r in semua:
         appid = r["appid"]
         url, html, noindex = _html_game(r, situs, link_telegram, hari_ini, aktif, konteks)
@@ -596,10 +763,17 @@ def buat_halaman_game(riwayat, folder="docs", link_telegram="", event_sale=None)
 
     if semua:
         _tulis_data_harga(semua, folder)
-        url, html = _html_daftar(semua, situs)
-        _tulis_jika_berubah(os.path.join(folder, "game", "index.html"), html)
         terbaru = max(r["tgl_kini"] for r in semua)
-        untuk_sitemap.insert(0, (url, terbaru))
+        url, html = _html_hub(semua, aktif, per_genre, situs)
+        _tulis_jika_berubah(os.path.join(folder, "game", "index.html"), html)
+        halaman_genre = [(url, terbaru)]
+        for genre, daftar in per_genre.items():
+            url, html = _html_genre(genre, daftar, aktif, per_genre, situs)
+            _tulis_jika_berubah(os.path.join(folder, jalur_genre(genre), "index.html"), html)
+            halaman_genre.append((url, max(r["tgl_kini"] for r in daftar)))
+        _, html = _html_semua(semua, situs)        # noindex, jadi tidak masuk sitemap
+        _tulis_jika_berubah(os.path.join(folder, "game", "semua", "index.html"), html)
+        untuk_sitemap[:0] = halaman_genre
 
     print(f"Halaman game: {len(semua)} game, {jumlah_berubah} halaman baru/berubah, "
           f"{len(untuk_sitemap)} masuk sitemap.")
